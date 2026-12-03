@@ -3,41 +3,141 @@
  * Branch: `js` (Maintained by JavaScript Developer)
  */
 
+// --- 1. STATE & CHART INSTANCES ---
 let rawDataset = [];
 let activeSeries = "All";
+let activeModelFilter = null;
+let activeHardwareFilter = null;
+let chartMetricMode = "pricing"; // "pricing" | "savings"
+let compactScrollMode = true; // Data-heavy upfront, lighter lower down on scroll
+
 let pricingChartInstance = null;
 let discountScatterInstance = null;
 let engagementChartInstance = null;
 let hardwareChartInstance = null;
+let savingsChartInstance = null;
+let ratingVolumeChartInstance = null;
 
-const formatINR = (num) => "₹" + Number(num).toLocaleString("en-IN", { maximumFractionDigits: 2 });
-const formatInt = (num) => Number(num).toLocaleString("en-IN");
+// --- 2. FORMATTING & SAFE NUMERIC HELPERS ---
+const formatINR = (num) => "₹" + Number(num || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+const formatInt = (num) => Number(num || 0).toLocaleString("en-IN");
+const numOrZero = (val) => (Number.isFinite(Number(val)) ? Number(val) : 0);
 
-async function initDashboard() {
+// --- 3. RECORD NORMALIZATION & FALLBACKS ---
+function normalizeRecord(item) {
+  const salePrice = numOrZero(item["Sale Price"]);
+  const mrp = numOrZero(item.Mrp);
+  const ratings = numOrZero(item["Number Of Ratings"]);
+  const reviews = numOrZero(item["Number Of Reviews"]);
+  const computedRatio = ratings > 0 ? Number(((reviews / ratings) * 100).toFixed(2)) : 0;
+
+  return {
+    ...item,
+    Series: String(item.Series || "Other").trim(),
+    Model: String(item.Model || item["Product Name"] || "Unspecified").trim(),
+    "Product Name": String(item["Product Name"] || item.Model || "Unspecified").trim(),
+    Color: String(item.Color || "Standard").trim() || "Standard",
+    Storage: String(item.Storage || "Unknown").trim() || "Unknown",
+    Ram: String(item.Ram || "Standard").trim() || "Standard",
+    Upc: String(item.Upc || "—").trim(),
+    "Sale Price": salePrice,
+    Mrp: mrp,
+    Savings: numOrZero(item.Savings ?? Math.max(mrp - salePrice, 0)),
+    "Discount Percentage": numOrZero(item["Discount Percentage"]),
+    "Number Of Ratings": ratings,
+    "Number Of Reviews": reviews,
+    "Star Rating": numOrZero(item["Star Rating"]),
+    "Review-to-Rating Ratio (%)": numOrZero(item["Review-to-Rating Ratio (%)"] ?? computedRatio),
+  };
+}
+
+// --- 4. INITIALIZATION & DATA LOADING ---
+async function initDashboard(dataUrl = "data/processed_apple_data.json") {
   try {
-    const response = await fetch("data/processed_apple_data.json");
+    const response = await fetch(dataUrl);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    rawDataset = await response.json();
+    const payload = await response.json();
+    const list = Array.isArray(payload) ? payload : (payload.records || payload.data || []);
+    rawDataset = list.map(normalizeRecord);
   } catch (err) {
     console.error("Failed to load processed_apple_data.json. Run via local server (e.g., python -m http.server).", err);
-    document.getElementById("catalogBody").innerHTML =
-      `<tr><td colspan="8" style="text-align:center;color:#b91c1c;">Unable to fetch <code>data/processed_apple_data.json</code>. Start a local web server (<code>python -m http.server 8000</code>).</td></tr>`;
+    const body = document.getElementById("catalogBody");
+    if (body) {
+      body.innerHTML = `<tr><td colspan="8" style="text-align:center;color:#b91c1c;">Unable to fetch <code>data/processed_apple_data.json</code>. Start a local web server (<code>python -m http.server 8000</code>).</td></tr>`;
+    }
     return;
   }
 
+  ensureInteractiveSections();
   buildSeriesPills();
   bindControls();
   renderAll();
 }
 
+// --- 5. OPTIONAL UI ENHANCEMENTS (EXTRA CHARTS, FILTER BANNER & DENSITY TOGGLE) ---
+function ensureInteractiveSections() {
+  const heroCard = document.querySelector(".hero-card");
+  if (heroCard && !document.getElementById("activeFilterBanner")) {
+    const banner = document.createElement("div");
+    banner.id = "activeFilterBanner";
+    banner.style.cssText = "display:none;margin-top:12px;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;";
+    banner.innerHTML = `
+      <span id="activeFilterText" class="spec-pill"></span>
+      <button id="clearDrilldownBtn" type="button" class="pill-btn">Clear Chart Filter</button>
+    `;
+    heroCard.appendChild(banner);
+  }
+
+  const salesSection = document.getElementById("sales-ratios");
+  if (salesSection && !document.getElementById("extraChartsGrid")) {
+    const toolbar = document.createElement("div");
+    toolbar.style.cssText = "display:flex;justify-content:flex-end;gap:8px;margin-bottom:12px;flex-wrap:wrap;";
+    toolbar.innerHTML = `
+      <button id="metricModeBtn" type="button" class="pill-btn active">Mode: Price vs. MRP</button>
+    `;
+
+    const extraGrid = document.createElement("div");
+    extraGrid.id = "extraChartsGrid";
+    extraGrid.className = "charts-grid";
+    extraGrid.style.marginTop = "16px";
+    extraGrid.innerHTML = `
+      <div class="liquid-glass chart-panel">
+        <h3>Average Savings (₹) by Model (Click Bar to Filter)</h3>
+        <div class="chart-wrapper"><canvas id="savingsChart"></canvas></div>
+      </div>
+      <div class="liquid-glass chart-panel">
+        <h3>Star Rating vs. Ratings Volume</h3>
+        <div class="chart-wrapper"><canvas id="ratingVolumeChart"></canvas></div>
+      </div>
+    `;
+
+    salesSection.insertBefore(toolbar, salesSection.querySelector(".charts-grid"));
+    salesSection.appendChild(extraGrid);
+  }
+
+  const catalogHeader = document.querySelector("#sku-catalog .section-header");
+  if (catalogHeader && !document.getElementById("toggleDensityBtn")) {
+    const btn = document.createElement("button");
+    btn.id = "toggleDensityBtn";
+    btn.type = "button";
+    btn.className = "pill-btn";
+    btn.textContent = "Show Full Catalog";
+    catalogHeader.appendChild(btn);
+  }
+
+  ensureVideoShowcase();
+}
+
+// --- 6. SERIES FILTER PILLS & EVENT BINDINGS ---
 function buildSeriesPills() {
   const container = document.getElementById("seriesPills");
+  if (!container) return;
   const seriesList = ["All", ...new Set(rawDataset.map((d) => d.Series))];
 
   container.innerHTML = seriesList
     .map(
       (series) => `
-      <button class="pill-btn ${series === activeSeries ? "active" : ""}" data-series="${series}">
+      <button type="button" class="pill-btn ${series === activeSeries ? "active" : ""}" data-series="${series}">
         ${series === "All" ? `All Lineups (${rawDataset.length})` : series}
       </button>`
     )
@@ -46,6 +146,8 @@ function buildSeriesPills() {
   container.querySelectorAll(".pill-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       activeSeries = btn.dataset.series;
+      activeModelFilter = null;
+      activeHardwareFilter = null;
       container.querySelectorAll(".pill-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       renderAll();
@@ -54,33 +156,100 @@ function buildSeriesPills() {
 }
 
 function bindControls() {
-  document.getElementById("searchInput").addEventListener("input", renderTable);
-  document.getElementById("sortSelect").addEventListener("change", renderTable);
-  document.getElementById("hardwareDimension").addEventListener("change", renderHardwareChart);
+  document.getElementById("searchInput")?.addEventListener("input", renderTable);
+  document.getElementById("sortSelect")?.addEventListener("change", renderTable);
+  document.getElementById("hardwareDimension")?.addEventListener("change", () => {
+    activeHardwareFilter = null;
+    renderHardwareChart();
+    renderTable();
+  });
+
+  document.getElementById("metricModeBtn")?.addEventListener("click", (e) => {
+    chartMetricMode = chartMetricMode === "pricing" ? "savings" : "pricing";
+    e.currentTarget.textContent = chartMetricMode === "pricing" ? "Mode: Price vs. MRP" : "Mode: Savings & Discount %";
+    renderCharts(getFilteredData());
+  });
+
+  document.getElementById("clearDrilldownBtn")?.addEventListener("click", () => {
+    activeModelFilter = null;
+    activeHardwareFilter = null;
+    renderAll();
+  });
+
+  document.getElementById("toggleDensityBtn")?.addEventListener("click", (e) => {
+    compactScrollMode = !compactScrollMode;
+    e.currentTarget.textContent = compactScrollMode ? "Show Full Catalog" : "Compact Lower Scroll";
+    renderProductShelf(getFilteredData());
+    renderTable();
+  });
 
   const modal = document.getElementById("pythonModal");
-  document.getElementById("openPipelineModal").addEventListener("click", () => modal.classList.add("open"));
-  document.getElementById("closePipelineModal").addEventListener("click", () => modal.classList.remove("open"));
-  modal.addEventListener("click", (e) => {
-    if (e.target === modal) modal.classList.remove("open");
+  if (modal) {
+    document.getElementById("openPipelineModal")?.addEventListener("click", () => modal.classList.add("open"));
+    document.getElementById("closePipelineModal")?.addEventListener("click", () => modal.classList.remove("open"));
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) modal.classList.remove("open");
+    });
+  }
+}
+
+// --- 7. FILTER PIPELINE & ACTIVE FILTER BANNER ---
+function getFilteredData() {
+  const dim = document.getElementById("hardwareDimension")?.value || "Storage";
+  return rawDataset.filter((item) => {
+    const matchSeries = activeSeries === "All" || item.Series === activeSeries;
+    const matchModel = !activeModelFilter || item.Model === activeModelFilter;
+    const matchHardware = !activeHardwareFilter || String(item[dim] || "Unknown") === activeHardwareFilter;
+    return matchSeries && matchModel && matchHardware;
   });
 }
 
-function getFilteredData() {
-  if (activeSeries === "All") return rawDataset;
-  return rawDataset.filter((item) => item.Series === activeSeries);
+function updateFilterBanner(filteredCount) {
+  const banner = document.getElementById("activeFilterBanner");
+  const text = document.getElementById("activeFilterText");
+  if (!banner || !text) return;
+
+  const parts = [];
+  if (activeSeries !== "All") parts.push(`Series: ${activeSeries}`);
+  if (activeModelFilter) parts.push(`Model: ${activeModelFilter}`);
+  if (activeHardwareFilter) parts.push(`Spec: ${activeHardwareFilter}`);
+
+  if (parts.length || activeModelFilter || activeHardwareFilter) {
+    banner.style.display = "flex";
+    text.textContent = `Active Filter → ${parts.join(" • ")} (${filteredCount} SKUs)`;
+  } else {
+    banner.style.display = "none";
+  }
 }
 
+function toggleModelFilter(modelName) {
+  if (!modelName) return;
+  activeModelFilter = activeModelFilter === modelName ? null : modelName;
+  renderAll();
+}
+
+// --- 8. MASTER RENDER ORCHESTRATOR ---
 function renderAll() {
   const data = getFilteredData();
+  updateFilterBanner(data.length);
   renderKPIs(data);
   renderProductShelf(data);
   renderCharts(data);
   renderTable();
+  updateVideoShowcase(data);
 }
 
+// --- 9. KPI TELEMETRY CARDS ---
 function renderKPIs(data) {
   const count = data.length;
+  if (!count) {
+    ["kpiPrice", "kpiDiscount", "kpiRatio", "kpiStar"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = "—";
+    });
+    return;
+  }
+
   const meanSale = data.reduce((acc, d) => acc + d["Sale Price"], 0) / count;
   const meanMrp = data.reduce((acc, d) => acc + d.Mrp, 0) / count;
   const meanDiscount = data.reduce((acc, d) => acc + d["Discount Percentage"], 0) / count;
@@ -100,13 +269,23 @@ function renderKPIs(data) {
   document.getElementById("kpiRatioMeta").textContent = `${formatInt(totalReviews)} reviews / ${formatInt(totalRatings)} ratings`;
 
   document.getElementById("kpiStar").textContent = `${meanStar.toFixed(2)} ★`;
-  document.getElementById("kpiStarMeta").textContent = `Active Filter: ${activeSeries}`;
+  document.getElementById("kpiStarMeta").textContent = `Active Filter: ${activeModelFilter || activeSeries}`;
 }
 
+// --- 10. FEATURED PRODUCT SHELF (TAPERED FOR SCROLL DENSITY) ---
 function renderProductShelf(data) {
   const grid = document.getElementById("productShelf");
-  // Show up to 8 representative SKUs sorted by Star Rating then Sale Price
-  const featured = [...data].sort((a, b) => b["Star Rating"] - a["Star Rating"] || b["Sale Price"] - a["Sale Price"]).slice(0, 8);
+  if (!grid) return;
+
+  const limit = compactScrollMode ? 6 : 12;
+  const featured = [...data]
+    .sort((a, b) => b["Star Rating"] - a["Star Rating"] || b["Sale Price"] - a["Sale Price"])
+    .slice(0, limit);
+
+  if (!featured.length) {
+    grid.innerHTML = `<p style="color:var(--text-secondary);">No lineup items match the current selection.</p>`;
+    return;
+  }
 
   grid.innerHTML = featured
     .map(
@@ -136,15 +315,17 @@ function renderProductShelf(data) {
     .join("");
 }
 
+// --- 11. CHART.JS VISUALIZATIONS ---
 function renderCharts(data) {
-  // Group by Model
   const byModel = {};
   data.forEach((d) => {
     if (!byModel[d.Model]) {
-      byModel[d.Model] = { sale: [], mrp: [], ratings: 0, reviews: 0 };
+      byModel[d.Model] = { sale: [], mrp: [], savings: [], discounts: [], ratings: 0, reviews: 0 };
     }
     byModel[d.Model].sale.push(d["Sale Price"]);
     byModel[d.Model].mrp.push(d.Mrp);
+    byModel[d.Model].savings.push(d.Savings);
+    byModel[d.Model].discounts.push(d["Discount Percentage"]);
     byModel[d.Model].ratings += d["Number Of Ratings"];
     byModel[d.Model].reviews += d["Number Of Reviews"];
   });
@@ -152,19 +333,34 @@ function renderCharts(data) {
   const models = Object.keys(byModel);
   const avgSale = models.map((m) => byModel[m].sale.reduce((a, b) => a + b, 0) / byModel[m].sale.length);
   const avgMrp = models.map((m) => byModel[m].mrp.reduce((a, b) => a + b, 0) / byModel[m].mrp.length);
+  const avgSavings = models.map((m) => byModel[m].savings.reduce((a, b) => a + b, 0) / byModel[m].savings.length);
+  const avgDiscount = models.map((m) => byModel[m].discounts.reduce((a, b) => a + b, 0) / byModel[m].discounts.length);
 
-  // 1. Pricing vs MRP Grouped Bar Chart
+  // 1. Model Bar Chart (switches between Price vs. MRP and Savings vs. Discount %)
   if (pricingChartInstance) pricingChartInstance.destroy();
+  const isSavingsMode = chartMetricMode === "savings";
   pricingChartInstance = new Chart(document.getElementById("pricingChart"), {
     type: "bar",
     data: {
       labels: models,
-      datasets: [
-        { label: "Avg Sale Price (₹)", data: avgSale, backgroundColor: "rgba(0, 113, 227, 0.78)", borderRadius: 8 },
-        { label: "Avg MRP (₹)", data: avgMrp, backgroundColor: "rgba(134, 134, 139, 0.35)", borderRadius: 8 },
-      ],
+      datasets: isSavingsMode
+        ? [
+            { label: "Avg Savings (₹)", data: avgSavings, backgroundColor: "rgba(16, 185, 129, 0.78)", borderRadius: 8 },
+            { label: "Avg Discount (%)", data: avgDiscount, backgroundColor: "rgba(99, 102, 241, 0.45)", borderRadius: 8 },
+          ]
+        : [
+            { label: "Avg Sale Price (₹)", data: avgSale, backgroundColor: "rgba(0, 113, 227, 0.78)", borderRadius: 8 },
+            { label: "Avg MRP (₹)", data: avgMrp, backgroundColor: "rgba(134, 134, 139, 0.35)", borderRadius: 8 },
+          ],
     },
-    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: "top" } } },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { position: "top" } },
+      onClick: (_, elements) => {
+        if (elements.length) toggleModelFilter(models[elements[0].index]);
+      },
+    },
   });
 
   // 2. Discount vs Sale Price Scatter
@@ -200,7 +396,7 @@ function renderCharts(data) {
 
   // 3. Review-to-Rating Ratio Combo Chart
   const ratios = models.map((m) =>
-    byModel[m].ratings > 0 ? ((byModel[m].reviews / byModel[m].ratings) * 100).toFixed(2) : 0
+    byModel[m].ratings > 0 ? Number(((byModel[m].reviews / byModel[m].ratings) * 100).toFixed(2)) : 0
   );
   const ratingsVol = models.map((m) => byModel[m].ratings);
 
@@ -238,41 +434,124 @@ function renderCharts(data) {
     },
   });
 
+  // 4. Extra Chart: Average Savings by Model (Click-to-Filter)
+  const savingsCanvas = document.getElementById("savingsChart");
+  if (savingsCanvas) {
+    if (savingsChartInstance) savingsChartInstance.destroy();
+    savingsChartInstance = new Chart(savingsCanvas, {
+      type: "bar",
+      data: {
+        labels: models,
+        datasets: [
+          {
+            label: "Avg Savings (₹)",
+            data: avgSavings,
+            backgroundColor: "rgba(245, 158, 11, 0.75)",
+            borderRadius: 8,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        indexAxis: "y",
+        plugins: { legend: { display: false } },
+        onClick: (_, elements) => {
+          if (elements.length) toggleModelFilter(models[elements[0].index]);
+        },
+      },
+    });
+  }
+
+  // 5. Extra Chart: Star Rating vs. Ratings Volume Scatter
+  const ratingVolCanvas = document.getElementById("ratingVolumeChart");
+  if (ratingVolCanvas) {
+    if (ratingVolumeChartInstance) ratingVolumeChartInstance.destroy();
+    ratingVolumeChartInstance = new Chart(ratingVolCanvas, {
+      type: "scatter",
+      data: {
+        datasets: [
+          {
+            label: "SKUs (Star Rating vs. Ratings)",
+            data: data.map((d) => ({
+              x: d["Star Rating"],
+              y: d["Number Of Ratings"],
+              model: d["Product Name"],
+            })),
+            backgroundColor: "rgba(236, 72, 153, 0.7)",
+            pointRadius: 5,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          tooltip: {
+            callbacks: {
+              label: (ctx) => `${ctx.raw.model}: ${ctx.raw.x} ★ (${formatInt(ctx.raw.y)} ratings)`,
+            },
+          },
+        },
+        scales: {
+          x: { title: { display: true, text: "Star Rating" }, min: 0, max: 5.2 },
+          y: { title: { display: true, text: "Number of Ratings" } },
+        },
+      },
+    });
+  }
+
   renderHardwareChart();
 }
 
 function renderHardwareChart() {
   const data = getFilteredData();
-  const dim = document.getElementById("hardwareDimension").value; // "Storage" or "Ram"
+  const dim = document.getElementById("hardwareDimension")?.value || "Storage";
   const counts = {};
   data.forEach((d) => {
-    counts[d[dim]] = (counts[d[dim]] || 0) + 1;
+    const key = d[dim] || "Unknown";
+    counts[key] = (counts[key] || 0) + 1;
   });
+
+  const labels = Object.keys(counts);
 
   if (hardwareChartInstance) hardwareChartInstance.destroy();
   hardwareChartInstance = new Chart(document.getElementById("hardwareChart"), {
     type: "doughnut",
     data: {
-      labels: Object.keys(counts),
+      labels,
       datasets: [
         {
           data: Object.values(counts),
-          backgroundColor: ["#0071e3", "#10b981", "#6366f1", "#f59e0b", "#ec4899"],
+          backgroundColor: ["#0071e3", "#10b981", "#6366f1", "#f59e0b", "#ec4899", "#8b5cf6"],
           borderWidth: 2,
           borderColor: "rgba(255,255,255,0.8)",
         },
       ],
     },
-    options: { responsive: true, maintainAspectRatio: false, cutout: "62%" },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      cutout: "62%",
+      onClick: (_, elements) => {
+        if (!elements.length) return;
+        const clickedSpec = labels[elements[0].index];
+        activeHardwareFilter = activeHardwareFilter === clickedSpec ? null : clickedSpec;
+        renderAll();
+      },
+    },
   });
 }
 
+// --- 12. SEARCHABLE & SORTABLE SKU MATRIX TABLE ---
 function renderTable() {
-  const query = document.getElementById("searchInput").value.toLowerCase().trim();
-  const sortBy = document.getElementById("sortSelect").value;
+  const query = (document.getElementById("searchInput")?.value || "").toLowerCase().trim();
+  const sortBy = document.getElementById("sortSelect")?.value || "ratings_desc";
+
   let rows = getFilteredData().filter(
     (d) =>
       d["Product Name"].toLowerCase().includes(query) ||
+      d.Model.toLowerCase().includes(query) ||
       d.Color.toLowerCase().includes(query) ||
       d.Storage.toLowerCase().includes(query) ||
       d.Upc.toLowerCase().includes(query)
@@ -286,8 +565,14 @@ function renderTable() {
     return b["Number Of Ratings"] - a["Number Of Ratings"];
   });
 
-  document.getElementById("catalogCount").textContent = `Showing ${rows.length} of ${rawDataset.length} SKUs`;
-  document.getElementById("catalogBody").innerHTML = rows
+  const visibleRows = compactScrollMode && !query ? rows.slice(0, 15) : rows;
+
+  document.getElementById("catalogCount").textContent =
+    compactScrollMode && !query && rows.length > visibleRows.length
+      ? `Showing top ${visibleRows.length} of ${rows.length} filtered SKUs (${rawDataset.length} total)`
+      : `Showing ${visibleRows.length} of ${rows.length} filtered SKUs (${rawDataset.length} total)`;
+
+  document.getElementById("catalogBody").innerHTML = visibleRows
     .map(
       (d) => `
       <tr>
@@ -304,4 +589,47 @@ function renderTable() {
     .join("");
 }
 
-document.addEventListener("DOMContentLoaded", initDashboard);
+// --- 12B. VIDEO SHOWCASE (LOCAL FILE) ---
+function ensureVideoShowcase() {
+  const mainEl = document.querySelector("main.container");
+  if (!mainEl || document.getElementById("videoShowcaseSection")) return;
+
+  const section = document.createElement("section");
+  section.id = "videoShowcaseSection";
+  section.style.marginTop = "24px";
+  section.innerHTML = `
+    <details class="liquid-glass" style="padding:16px;border-radius:16px;">
+      <summary style="cursor:pointer;font-weight:600;">Local Product Showcase Video</summary>
+      <div id="videoShowcaseBody" style="margin-top:12px;">
+        <p id="videoShowcaseCaption" style="font-size:13px;color:var(--text-secondary);margin-bottom:10px;"></p>
+        <video id="showcaseVideo" controls preload="metadata" style="width:100%;max-height:360px;border-radius:12px;background:#000;">
+          <source src="assets/Ads_Iphone.mp4" type="video/mp4" />
+          Your browser does not support HTML5 video.
+        </video>
+        <p id="videoStatusNote" style="font-size:12px;color:var(--text-tertiary);margin-top:8px;"></p>
+      </div>
+    </details>
+  `;
+  mainEl.appendChild(section);
+
+  const videoEl = document.getElementById("showcaseVideo");
+  const statusEl = document.getElementById("videoStatusNote");
+  if (videoEl && statusEl) {
+    videoEl.addEventListener("loadedmetadata", () => {
+      statusEl.textContent = "Loaded local file: assets/Ads_Iphone.mp4";
+    });
+    videoEl.addEventListener("error", () => {
+      statusEl.textContent = "Place an MP4 file at assets/Ads_Iphone.mp4 to play it locally.";
+    });
+  }
+}
+
+function updateVideoShowcase(data) {
+  const caption = document.getElementById("videoShowcaseCaption");
+  if (!caption) return;
+  const label = activeModelFilter || activeSeries;
+  caption.textContent = `Context: ${label} (${data.length} SKUs in current view) • Source: assets/Ads_Iphone.mp4`;
+}
+
+// --- 13. ENTRY POINT ---
+document.addEventListener("DOMContentLoaded", () => initDashboard());
