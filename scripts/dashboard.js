@@ -22,6 +22,13 @@ let ratingVolumeChartInstance = null;
 const formatINR = (num) => "₹" + Number(num || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 const formatInt = (num) => Number(num || 0).toLocaleString("en-IN");
 const numOrZero = (val) => (Number.isFinite(Number(val)) ? Number(val) : 0);
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+}[char]));
 
 // --- 3. RECORD NORMALIZATION & FALLBACKS ---
 function normalizeRecord(item) {
@@ -126,6 +133,13 @@ function ensureInteractiveSections() {
   }
 
   ensureVideoShowcase();
+  syncDynamicNavigation();
+}
+
+function syncDynamicNavigation() {
+  document.querySelectorAll("[data-nav-section]").forEach((group) => {
+    group.hidden = !document.getElementById(group.dataset.navSection);
+  });
 }
 
 // --- 6. SERIES FILTER PILLS & EVENT BINDINGS ---
@@ -156,6 +170,34 @@ function buildSeriesPills() {
 }
 
 function bindControls() {
+  const navToggle = document.getElementById("navToggle");
+  const navigation = document.getElementById("mainNavigation");
+
+  if (navToggle && navigation) {
+    const setNavigationExpanded = (expanded, returnFocus = false) => {
+      navToggle.setAttribute("aria-expanded", String(expanded));
+      navToggle.setAttribute("aria-label", expanded ? "Close navigation menu" : "Open navigation menu");
+      navToggle.textContent = expanded ? "Close" : "Menu";
+      navigation.classList.toggle("is-open", expanded);
+      if (returnFocus) navToggle.focus();
+    };
+
+    navToggle.addEventListener("click", () => {
+      setNavigationExpanded(navToggle.getAttribute("aria-expanded") !== "true");
+    });
+
+    navigation.addEventListener("click", (event) => {
+      if (event.target.closest("a[href]")) setNavigationExpanded(false);
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && navToggle.getAttribute("aria-expanded") === "true") {
+        event.preventDefault();
+        setNavigationExpanded(false, true);
+      }
+    });
+  }
+
   document.getElementById("searchInput")?.addEventListener("input", renderTable);
   document.getElementById("sortSelect")?.addEventListener("change", renderTable);
   document.getElementById("hardwareDimension")?.addEventListener("change", () => {
@@ -273,14 +315,74 @@ function renderKPIs(data) {
 }
 
 // --- 10. FEATURED PRODUCT SHELF (TAPERED FOR SCROLL DENSITY) ---
+function renderSkuDetailField(label, value) {
+  if (value === undefined || value === null || value === "") return "";
+  return `
+    <div class="sku-detail-field">
+      <dt>${escapeHtml(label)}</dt>
+      <dd>${escapeHtml(value)}</dd>
+    </div>`;
+}
+
+function renderModelSkuDetails(model, skus) {
+  if (!skus.length) return "";
+
+  const skuEntries = skus
+    .map((sku) => `
+      <li class="sku-variant">
+        <div class="sku-variant-heading">
+          <strong>${escapeHtml(sku.Storage)} / ${escapeHtml(sku.Ram)}</strong>
+          <span>UPC: ${escapeHtml(sku.Upc)}</span>
+        </div>
+        <dl class="sku-detail-grid">
+          ${renderSkuDetailField("Color", sku.Color)}
+          ${renderSkuDetailField("Sale price", formatINR(sku["Sale Price"]))}
+          ${renderSkuDetailField("MRP", formatINR(sku.Mrp))}
+          ${renderSkuDetailField("Discount", `${formatInt(sku["Discount Percentage"])}%`)}
+          ${renderSkuDetailField("Savings", formatINR(sku.Savings))}
+          ${renderSkuDetailField("Rating", `${sku["Star Rating"]} ★`)}
+          ${renderSkuDetailField("Ratings", formatInt(sku["Number Of Ratings"]))}
+          ${renderSkuDetailField("Reviews", formatInt(sku["Number Of Reviews"]))}
+          ${renderSkuDetailField("Review ratio", `${sku["Review-to-Rating Ratio (%)"]}%`)}
+        </dl>
+      </li>`)
+    .join("");
+
+  return `
+    <details class="sku-disclosure">
+      <summary aria-expanded="false">
+        <span class="sku-disclosure-closed">View ${skus.length} ${skus.length === 1 ? "SKU" : "SKUs"}</span>
+        <span class="sku-disclosure-open">Hide SKU details</span>
+        <span class="sku-disclosure-indicator" aria-hidden="true"></span>
+      </summary>
+      <div class="sku-detail-panel">
+        <h4>SKUs for ${escapeHtml(model)}</h4>
+        <ul class="sku-variant-list">${skuEntries}</ul>
+      </div>
+    </details>`;
+}
+
 function renderProductShelf(data) {
   const grid = document.getElementById("productShelf");
   if (!grid) return;
 
   const limit = compactScrollMode ? 6 : 12;
-  const featured = [...data]
-    .sort((a, b) => b["Star Rating"] - a["Star Rating"] || b["Sale Price"] - a["Sale Price"])
-    .slice(0, limit);
+  const rankedSkus = [...data]
+    .sort((a, b) => b["Star Rating"] - a["Star Rating"] || b["Sale Price"] - a["Sale Price"]);
+  const skusByModel = new Map();
+  data.forEach((sku) => {
+    if (!skusByModel.has(sku.Model)) skusByModel.set(sku.Model, []);
+    skusByModel.get(sku.Model).push(sku);
+  });
+
+  const featured = [];
+  const seenModels = new Set();
+  for (const sku of rankedSkus) {
+    if (seenModels.has(sku.Model)) continue;
+    seenModels.add(sku.Model);
+    featured.push({ item: sku, skus: skusByModel.get(sku.Model) });
+    if (featured.length === limit) break;
+  }
 
   if (!featured.length) {
     grid.innerHTML = `<p style="color:var(--text-secondary);">No lineup items match the current selection.</p>`;
@@ -288,8 +390,7 @@ function renderProductShelf(data) {
   }
 
   grid.innerHTML = featured
-    .map(
-      (item) => `
+    .map(({ item, skus }) => `
       <article class="liquid-glass product-card">
         <div>
           <div class="badge-row">
@@ -310,9 +411,50 @@ function renderProductShelf(data) {
           <span class="sale-price">${formatINR(item["Sale Price"])}</span>
           ${item.Savings > 0 ? `<span class="mrp-price">${formatINR(item.Mrp)}</span>` : ""}
         </div>
+        ${renderModelSkuDetails(item.Model, skus)}
       </article>`
     )
     .join("");
+
+  grid.querySelectorAll(".product-card").forEach((card) => {
+    const disclosure = card.querySelector(".sku-disclosure");
+    if (!disclosure) return;
+    const summary = disclosure.querySelector("summary");
+
+    card.addEventListener("pointerenter", (event) => {
+      if (event.pointerType !== "mouse" || disclosure.open) return;
+      disclosure.dataset.hoverOpened = "true";
+      disclosure.open = true;
+      summary.setAttribute("aria-expanded", "true");
+    });
+
+    card.addEventListener("pointerleave", (event) => {
+      if (event.pointerType !== "mouse") return;
+      delete disclosure.dataset.hoverOpened;
+      if (disclosure.dataset.pinned !== "true") {
+        disclosure.open = false;
+        summary.setAttribute("aria-expanded", "false");
+      }
+    });
+
+    summary.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (disclosure.dataset.hoverOpened === "true" && disclosure.dataset.pinned !== "true") {
+        event.preventDefault();
+        disclosure.dataset.pinned = "true";
+      } else {
+        disclosure.dataset.userToggled = "true";
+      }
+    });
+
+    disclosure.addEventListener("toggle", () => {
+      summary.setAttribute("aria-expanded", String(disclosure.open));
+      if (disclosure.dataset.userToggled === "true") {
+        disclosure.dataset.pinned = String(disclosure.open);
+        delete disclosure.dataset.userToggled;
+      }
+    });
+  });
 }
 
 // --- 11. CHART.JS VISUALIZATIONS ---

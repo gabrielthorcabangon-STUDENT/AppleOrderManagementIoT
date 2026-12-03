@@ -18,24 +18,39 @@
       </svg>
       <span>Apple Store Analytics</span>
     </div>
-    <nav>
-      <ul class="nav-links">
-        <li><a href="#store-lineup">Lineup</a></li>
-        <li><a href="#sales-ratios">Sales &amp; Ratios</a></li>
-        <li><a href="#sku-catalog">SKU Matrix</a></li>
-      </ul>
+    <button id="navToggle" class="nav-toggle" type="button" aria-controls="mainNavigation" aria-expanded="false" aria-label="Open navigation menu">Menu</button>
+    <nav id="mainNavigation" class="dashboard-navigation" aria-label="Main navigation">
+      <div class="nav-group">
+        <span class="nav-group-label">Analytics</span>
+        <ul class="nav-links">
+          <li><a href="#overview">Overview</a></li>
+          <li><a href="#sales-ratios">Sales &amp; Engagement</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <span class="nav-group-label">Products</span>
+        <ul class="nav-links">
+          <li><a href="#store-lineup">Featured iPhones</a></li>
+          <li><a href="#sku-catalog">SKU Matrix</a></li>
+        </ul>
+      </div>
+      <div class="nav-group" data-nav-section="videoShowcaseSection" hidden>
+        <span class="nav-group-label">Media</span>
+        <ul class="nav-links">
+          <li><a href="#videoShowcaseSection">Product Showcase</a></li>
+        </ul>
+      </div>
+      <div class="nav-group nav-group-utilities">
+        <span class="nav-group-label">Utilities</span>
+        <button id="openPipelineModal" class="btn-glass" type="button">Python Pipeline</button>
+      </div>
     </nav>
-    <button id="openPipelineModal" class="btn-glass">Python Pipeline</button>
   </header>
 
-  <main class="container">
+  <main id="overview" class="container">
     <!-- Hero Banner -->
     <section class="liquid-glass hero-card">
-      <div class="eyebrow">Liquid Glass Design System • 40% Frosting</div>
-      <h1 class="hero-title">Store. The best way to explore Apple data.</h1>
-      <p class="hero-subtitle">
-        Interactive telemetry across 62 verified iPhone SKUs processed via Python Pandas &amp; NumPy. Filter by model family to inspect real-time pricing, discount margins, and consumer review ratios.
-      </p>
+      <h1 class="hero-title">Overview</h1>
       <div id="seriesPills" class="filter-bar" role="group" aria-label="Filter by iPhone Series"></div>
     </section>
 
@@ -67,8 +82,7 @@
     <section id="store-lineup">
       <div class="section-header">
         <div>
-          <h2 class="section-title">The Lineup.</h2>
-          <p class="section-desc">Top-rated configurations in the active series selection.</p>
+          <h2 class="section-title">Featured iPhones</h2>
         </div>
       </div>
       <div id="productShelf" class="shelf-grid"></div>
@@ -78,11 +92,13 @@
     <section id="sales-ratios">
       <div class="section-header">
         <div>
-          <h2 class="section-title">Sales Metrics &amp; Engagement Ratios.</h2>
-          <p class="section-desc">Visualizing Sale Price vs. MRP, discount elasticity, and review conversion rates.</p>
+          <h2 class="section-title">Sales metrics &amp; engagement ratios</h2>
         </div>
       </div>
-      <div class="charts-grid">
+      <div class="chart-toolbar" style="display:flex;justify-content:flex-end;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+        <button id="metricModeBtn" type="button" class="pill-btn active">Mode: Price vs. MRP</button>
+      </div>
+      <div id="extraChartsGrid" class="charts-grid">
         <div class="liquid-glass chart-panel">
           <h3>Mean Sale Price vs. MRP by Model</h3>
           <div class="chart-wrapper"><canvas id="pricingChart"></canvas></div>
@@ -92,7 +108,7 @@
           <div class="chart-wrapper"><canvas id="discountScatterChart"></canvas></div>
         </div>
         <div class="liquid-glass chart-panel">
-          <h3>Review-to-Rating Conversion Ratio (%)</h3>
+          <h3>Review-to-Rating Conversion Ratio</h3>
           <div class="chart-wrapper"><canvas id="engagementChart"></canvas></div>
         </div>
         <div class="liquid-glass chart-panel">
@@ -105,6 +121,14 @@
           </div>
           <div class="chart-wrapper"><canvas id="hardwareChart"></canvas></div>
         </div>
+        <div class="liquid-glass chart-panel">
+          <h3>Average Savings (₹) by Model</h3>
+          <div class="chart-wrapper"><canvas id="savingsChart"></canvas></div>
+        </div>
+        <div class="liquid-glass chart-panel">
+          <h3>Star Rating vs. Ratings Volume</h3>
+          <div class="chart-wrapper"><canvas id="ratingVolumeChart"></canvas></div>
+        </div>
       </div>
     </section>
 
@@ -112,7 +136,7 @@
     <section id="sku-catalog">
       <div class="section-header">
         <div>
-          <h2 class="section-title">Complete SKU Matrix.</h2>
+          <h2 class="section-title">SKU matrix</h2>
           <p id="catalogCount" class="section-desc">Loading catalog...</p>
         </div>
       </div>
