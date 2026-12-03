@@ -10,6 +10,9 @@ let activeModelFilter = null;
 let activeHardwareFilter = null;
 let chartMetricMode = "pricing"; // "pricing" | "savings"
 let compactScrollMode = true; // Data-heavy upfront, lighter lower down on scroll
+let shellControlsBound = false;
+let dashboardControlsBound = false;
+let seriesSelectBound = false;
 
 let pricingChartInstance = null;
 let discountScatterInstance = null;
@@ -60,6 +63,8 @@ function normalizeRecord(item) {
 
 // --- 4. INITIALIZATION & DATA LOADING ---
 async function initDashboard(dataUrl = "data/processed_apple_data.json") {
+  bindShellControls();
+
   try {
     const response = await fetch(dataUrl);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -77,14 +82,14 @@ async function initDashboard(dataUrl = "data/processed_apple_data.json") {
 
   ensureInteractiveSections();
   buildSeriesPills();
-  bindControls();
+  bindDashboardControls();
   renderAll();
 }
 
 // --- 5. OPTIONAL UI ENHANCEMENTS (EXTRA CHARTS, FILTER BANNER & DENSITY TOGGLE) ---
 function ensureInteractiveSections() {
-  const heroCard = document.querySelector(".hero-card");
-  if (heroCard && !document.getElementById("activeFilterBanner")) {
+  const overviewSection = document.getElementById("overview");
+  if (overviewSection && !document.getElementById("activeFilterBanner")) {
     const banner = document.createElement("div");
     banner.id = "activeFilterBanner";
     banner.style.cssText = "display:none;margin-top:12px;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;";
@@ -92,7 +97,7 @@ function ensureInteractiveSections() {
       <span id="activeFilterText" class="spec-pill"></span>
       <button id="clearDrilldownBtn" type="button" class="pill-btn">Clear Chart Filter</button>
     `;
-    heroCard.appendChild(banner);
+    overviewSection.insertBefore(banner, overviewSection.querySelector(".kpi-grid"));
   }
 
   const salesSection = document.getElementById("sales-ratios");
@@ -144,32 +149,33 @@ function syncDynamicNavigation() {
 
 // --- 6. SERIES FILTER PILLS & EVENT BINDINGS ---
 function buildSeriesPills() {
-  const container = document.getElementById("seriesPills");
-  if (!container) return;
+  const select = document.getElementById("seriesPills");
+  if (!select || select.tagName !== "SELECT") return;
   const seriesList = ["All", ...new Set(rawDataset.map((d) => d.Series))];
 
-  container.innerHTML = seriesList
-    .map(
-      (series) => `
-      <button type="button" class="pill-btn ${series === activeSeries ? "active" : ""}" data-series="${series}">
-        ${series === "All" ? `All Lineups (${rawDataset.length})` : series}
-      </button>`
-    )
-    .join("");
+  select.replaceChildren(...seriesList.map((series) => {
+    const option = document.createElement("option");
+    option.value = series;
+    option.textContent = series === "All" ? `All Lineups (${rawDataset.length})` : series;
+    return option;
+  }));
 
-  container.querySelectorAll(".pill-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      activeSeries = btn.dataset.series;
-      activeModelFilter = null;
-      activeHardwareFilter = null;
-      container.querySelectorAll(".pill-btn").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      renderAll();
-    });
+  select.value = activeSeries;
+  if (seriesSelectBound) return;
+
+  select.addEventListener("change", () => {
+    activeSeries = select.value;
+    activeModelFilter = null;
+    activeHardwareFilter = null;
+    renderAll();
   });
+  seriesSelectBound = true;
 }
 
-function bindControls() {
+function bindShellControls() {
+  if (shellControlsBound) return;
+  shellControlsBound = true;
+
   const navToggle = document.getElementById("navToggle");
   const navigation = document.getElementById("mainNavigation");
 
@@ -198,12 +204,25 @@ function bindControls() {
     });
   }
 
+  const modal = document.getElementById("pythonModal");
+  if (modal) {
+    document.getElementById("openPipelineModal")?.addEventListener("click", () => modal.classList.add("open"));
+    document.getElementById("closePipelineModal")?.addEventListener("click", () => modal.classList.remove("open"));
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) modal.classList.remove("open");
+    });
+  }
+}
+
+function bindDashboardControls() {
+  if (dashboardControlsBound) return;
+  dashboardControlsBound = true;
+
   document.getElementById("searchInput")?.addEventListener("input", renderTable);
   document.getElementById("sortSelect")?.addEventListener("change", renderTable);
   document.getElementById("hardwareDimension")?.addEventListener("change", () => {
     activeHardwareFilter = null;
-    renderHardwareChart();
-    renderTable();
+    renderAll();
   });
 
   document.getElementById("metricModeBtn")?.addEventListener("click", (e) => {
@@ -224,15 +243,6 @@ function bindControls() {
     renderProductShelf(getFilteredData());
     renderTable();
   });
-
-  const modal = document.getElementById("pythonModal");
-  if (modal) {
-    document.getElementById("openPipelineModal")?.addEventListener("click", () => modal.classList.add("open"));
-    document.getElementById("closePipelineModal")?.addEventListener("click", () => modal.classList.remove("open"));
-    modal.addEventListener("click", (e) => {
-      if (e.target === modal) modal.classList.remove("open");
-    });
-  }
 }
 
 // --- 7. FILTER PIPELINE & ACTIVE FILTER BANNER ---
@@ -275,10 +285,53 @@ function renderAll() {
   const data = getFilteredData();
   updateFilterBanner(data.length);
   renderKPIs(data);
+  renderOverviewInsights(data);
   renderProductShelf(data);
   renderCharts(data);
   renderTable();
   updateVideoShowcase(data);
+}
+
+function renderOverviewInsights(data) {
+  const targets = {
+    skuCount: document.getElementById("overviewSkuCount"),
+    modelCount: document.getElementById("overviewModelCount"),
+    medianPrice: document.getElementById("overviewMedianPrice"),
+    priceRange: document.getElementById("overviewPriceRange"),
+    discountedCount: document.getElementById("overviewDiscountedCount"),
+    discountedShare: document.getElementById("overviewDiscountedShare"),
+    discountProgress: document.getElementById("overviewDiscountProgress"),
+  };
+  if (Object.values(targets).some((target) => !target)) return;
+
+  const skuCount = data.length;
+  const modelCount = new Set(data.map((item) => item.Model)).size;
+  const prices = data.map((item) => item["Sale Price"]).sort((a, b) => a - b);
+  const discountedCount = data.filter((item) => item.Savings > 0).length;
+
+  targets.skuCount.textContent = formatInt(skuCount);
+  targets.modelCount.textContent = `${formatInt(modelCount)} models`;
+
+  if (skuCount === 0) {
+    targets.medianPrice.textContent = "—";
+    targets.priceRange.textContent = "Range: —";
+    targets.discountedCount.textContent = "—";
+    targets.discountedShare.textContent = "—";
+    targets.discountProgress.value = 0;
+    return;
+  }
+
+  const middle = Math.floor(skuCount / 2);
+  const medianPrice = skuCount % 2 === 0
+    ? (prices[middle - 1] + prices[middle]) / 2
+    : prices[middle];
+  const discountShare = (discountedCount / skuCount) * 100;
+
+  targets.medianPrice.textContent = formatINR(medianPrice);
+  targets.priceRange.textContent = `Range: ${formatINR(prices[0])} to ${formatINR(prices[skuCount - 1])}`;
+  targets.discountedCount.textContent = `${formatInt(discountedCount)} of ${formatInt(skuCount)} SKUs`;
+  targets.discountedShare.textContent = `${discountShare.toFixed(1)}% of selected SKUs`;
+  targets.discountProgress.value = discountShare;
 }
 
 // --- 9. KPI TELEMETRY CARDS ---
@@ -708,11 +761,13 @@ function renderTable() {
   });
 
   const visibleRows = compactScrollMode && !query ? rows.slice(0, 15) : rows;
+  const filteredDatasetCount = getFilteredData().length;
+  const rowSummary = compactScrollMode && !query && rows.length > visibleRows.length
+    ? `Showing top ${visibleRows.length} of ${rows.length} matching SKUs`
+    : `Showing ${visibleRows.length} of ${rows.length} matching SKUs`;
 
   document.getElementById("catalogCount").textContent =
-    compactScrollMode && !query && rows.length > visibleRows.length
-      ? `Showing top ${visibleRows.length} of ${rows.length} filtered SKUs (${rawDataset.length} total)`
-      : `Showing ${visibleRows.length} of ${rows.length} filtered SKUs (${rawDataset.length} total)`;
+    `${rowSummary} (${filteredDatasetCount} in active filter; ${rawDataset.length} total)`;
 
   document.getElementById("catalogBody").innerHTML = visibleRows
     .map(
@@ -752,7 +807,12 @@ function ensureVideoShowcase() {
       </div>
     </details>
   `;
-  mainEl.appendChild(section);
+  const catalogSection = document.getElementById("sku-catalog");
+  if (catalogSection?.parentNode === mainEl) {
+    mainEl.insertBefore(section, catalogSection);
+  } else {
+    mainEl.appendChild(section);
+  }
 
   const videoEl = document.getElementById("showcaseVideo");
   const statusEl = document.getElementById("videoStatusNote");
