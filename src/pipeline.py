@@ -4,8 +4,10 @@ COMPROG1 Final Practical Project
 Branch: `python` (Maintained by Python Engineering Team)
 """
 
+import argparse
 import json
 import re
+import time
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -39,26 +41,19 @@ def parse_product_metadata(product_name: str) -> pd.Series:
     return pd.Series([model, series, color, storage])
 
 
-def run_pipeline(csv_path: str = "data/apple_products.csv", output_json: str = "data/processed_apple_data.json") -> dict:
-    """Ingest, cleanse, compute sales ratios/KPIs, and export structured JSON for the frontend."""
-    raw_path = Path(csv_path)
-    if not raw_path.exists():
-        raise FileNotFoundError(f"Dataset not found at {raw_path.resolve()}")
-
-    df = pd.read_csv(raw_path)
-
-    # Cleanse string fields & enforce numeric types
+def transform_dataframe(df: pd.DataFrame) -> list[dict]:
+    """Cleanse raw product rows and compute standardized financial/engagement ratios."""
+    df = df.copy()
     df["Product Name"] = df["Product Name"].astype(str).str.strip()
     df["Ram"] = df["Ram"].astype(str).str.strip()
+
     numeric_cols = ["Sale Price", "Mrp", "Discount Percentage", "Number Of Ratings", "Number Of Reviews"]
     for col in numeric_cols:
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
     df["Star Rating"] = pd.to_numeric(df["Star Rating"], errors="coerce").fillna(0.0).astype(float)
 
-    # Parse structured attributes
     df[["Model", "Series", "Color", "Storage"]] = df["Product Name"].apply(parse_product_metadata)
 
-    # Derive financial & engagement ratios
     df["Savings"] = df["Mrp"] - df["Sale Price"]
     df["Actual Discount %"] = np.where(df["Mrp"] > 0, ((df["Savings"] / df["Mrp"]) * 100).round(2), 0.0)
     df["Review-to-Rating Ratio (%)"] = np.where(
@@ -74,12 +69,26 @@ def run_pipeline(csv_path: str = "data/apple_products.csv", output_json: str = "
         "Number Of Ratings", "Number Of Reviews", "Review-to-Rating Ratio (%)",
         "Star Rating", "Price per Star", "Upc"
     ]
-    records = df[export_cols].to_dict(orient="records")
+    return df[export_cols].to_dict(orient="records")
+
+
+def run_pipeline(csv_path: str = "data/apple_products.csv", output_json: str = "data/processed_apple_data.json") -> dict:
+    """Ingest CSV, transform via reusable pipeline, and export structured JSON for the frontend."""
+    raw_path = Path(csv_path)
+    if not raw_path.exists():
+        raise FileNotFoundError(f"Dataset not found at {raw_path.resolve()}")
+
+    raw_df = pd.read_csv(raw_path)
+    records = transform_dataframe(raw_df)
 
     out_path = Path(output_json)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(records, f, indent=2)
+
+    df = pd.DataFrame(records)
+    total_ratings = int(df["Number Of Ratings"].sum())
+    total_reviews = int(df["Number Of Reviews"].sum())
 
     summary = {
         "total_skus": int(len(df)),
@@ -88,164 +97,43 @@ def run_pipeline(csv_path: str = "data/apple_products.csv", output_json: str = "
         "mean_mrp": round(float(df["Mrp"].mean()), 2),
         "mean_discount_pct": round(float(df["Discount Percentage"].mean()), 2),
         "mean_savings": round(float(df["Savings"].mean()), 2),
-        "total_ratings": int(df["Number Of Ratings"].sum()),
-        "total_reviews": int(df["Number Of Reviews"].sum()),
-        "overall_review_to_rating_ratio": round(float(df["Number Of Reviews"].sum() / df["Number Of Ratings"].sum() * 100), 2),
+        "total_ratings": total_ratings,
+        "total_reviews": total_reviews,
+        "overall_review_to_rating_ratio": round((total_reviews / total_ratings) * 100, 2) if total_ratings > 0 else 0.0,
         "mean_star_rating": round(float(df["Star Rating"].mean()), 2),
     }
     return summary
 
 
-if __name__ == "__main__":
-    kpis = run_pipeline()
-    print("Pipeline completed successfully. Summary KPIs:")
-    print(json.dumps(kpis, indent=2))
-
-import argparse
-import time
-
-def transform_dataframe(df: pd.DataFrame) -> list[dict]:
-    """Clean, parse, calculate, and standardize product data."""
-
-    # Work on a copy of the incoming DataFrame.
-    df = df.copy()
-
-    # Cleanse string fields & enforce numeric types.
-    df["Product Name"] = df["Product Name"].astype(str).str.strip()
-    df["Ram"] = df["Ram"].astype(str).str.strip()
-
-    numeric_cols = [
-        "Sale Price",
-        "Mrp",
-        "Discount Percentage",
-        "Number Of Ratings",
-        "Number Of Reviews",
-    ]
-
-    for col in numeric_cols:
-        df[col] = pd.to_numeric(
-            df[col], errors="coerce"
-        ).fillna(0).astype(int)
-
-    df["Star Rating"] = pd.to_numeric(
-        df["Star Rating"], errors="coerce"
-    ).fillna(0.0).astype(float)
-
-    # Parse structured attributes using your original function.
-    df[["Model", "Series", "Color", "Storage"]] = (
-        df["Product Name"].apply(parse_product_metadata)
-    )
-
-    # Derive financial & engagement ratios.
-    df["Savings"] = df["Mrp"] - df["Sale Price"]
-
-    df["Actual Discount %"] = np.where(
-        df["Mrp"] > 0,
-        ((df["Savings"] / df["Mrp"]) * 100).round(2),
-        0.0,
-    )
-
-    df["Review-to-Rating Ratio (%)"] = np.where(
-        df["Number Of Ratings"] > 0,
-        (
-            (df["Number Of Reviews"] / df["Number Of Ratings"]) * 100
-        ).round(2),
-        0.0,
-    )
-
-    df["Price per Star"] = np.where(
-        df["Star Rating"] > 0,
-        (df["Sale Price"] / df["Star Rating"]).round(2),
-        0.0,
-    )
-
-    # Keep the exact original 17 output keys and their order.
-    export_cols = [
-        "Product Name", "Model", "Series", "Color", "Storage", "Ram",
-        "Sale Price", "Mrp", "Discount Percentage", "Savings",
-        "Actual Discount %", "Number Of Ratings", "Number Of Reviews",
-        "Review-to-Rating Ratio (%)", "Star Rating", "Price per Star", "Upc"
-    ]
-
-    return df[export_cols].to_dict(orient="records")
-
-df = pd.read_csv(raw_path)
-
-    # Cleanse string fields & enforce numeric types
-...
-records = df[export_cols].to_dict(orient="records")
-
-# Ingest the CSV file.
-df = pd.read_csv(raw_path)
-
-records = transform_dataframe(df)
-
-df = pd.DataFrame(records)
-
-"overall_review_to_rating_ratio": round(
-    float(df["Number Of Reviews"].sum() / df["Number Of Ratings"].sum() * 100), 2
-) if df["Number Of Ratings"].sum() > 0 else 0.0,
-
 def watch_csv(
     csv_path: str = "data/apple_products.csv",
     output_json: str = "data/processed_apple_data.json",
     interval: int = 2,
-):
-    """Watch the CSV file and regenerate JSON when it changes."""
+) -> None:
+    """Watch the CSV file and regenerate JSON automatically when modified."""
+    path = Path(csv_path)
+    last_mtime = None
+    print(f"Watching {path} for changes (Ctrl+C to stop)...")
+    while True:
+        if path.exists():
+            mtime = path.stat().st_mtime
+            if last_mtime is None or mtime != last_mtime:
+                last_mtime = mtime
+                kpis = run_pipeline(csv_path, output_json)
+                print("Updated processed JSON. Summary KPIs:", json.dumps(kpis))
+        time.sleep(interval)
 
-    if interval <= 0:
-        raise ValueError("interval must be greater than zero")
-
-    csv_file = Path(csv_path)
-    last_signature = None
-
-    print(f"Watching CSV file: {csv_file.resolve()}")
-    print("Press CTRL+C to stop watching.")
-
-    try:
-        while True:
-            try:
-                if csv_file.exists():
-                    stat = csv_file.stat()
-                    current_signature = (stat.st_mtime_ns, stat.st_size)
-
-                    if current_signature != last_signature:
-                        print("\nCSV change detected; updating processed JSON...")
-
-                        try:
-                            run_pipeline(csv_path, output_json)
-                            last_signature = current_signature
-                            print("JSON successfully updated.")
-                        except Exception as error:
-                            print(f"Pipeline error: {error}")
-
-            except OSError as error:
-                print(f"File access error: {error}")
-
-            time.sleep(interval)
-
-    except KeyboardInterrupt:
-        print("\nFile watcher stopped.")
-if __name__ == "__main__":
-    kpis = run_pipeline()
-    print("Pipeline completed successfully. Summary KPIs:")
-    print(json.dumps(kpis, indent=2))
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentsParser(
-        description="Apple Store Analytics Data Pipeline"
-    )
-
-    parser .add_argument(
-        "--watch",
-        action="store_true",
-        help="Monitor CSV changes and automatically update JSON"
-    )
-    args =  parser.parse_args()
+    parser = argparse.ArgumentParser(description="Apple Store Data Processing Pipeline")
+    parser.add_argument("--csv", default="data/apple_products.csv", help="Input CSV path")
+    parser.add_argument("--out", default="data/processed_apple_data.json", help="Output JSON path")
+    parser.add_argument("--watch", action="store_true", help="Continuously watch CSV for updates")
+    args = parser.parse_args()
 
     if args.watch:
-        watch_csv()
+        watch_csv(args.csv, args.out)
     else:
-        kpis = run_pipeline()
+        kpis = run_pipeline(args.csv, args.out)
         print("Pipeline completed successfully. Summary KPIs:")
-        print(json.dumps(kpis. indent=2))
+        print(json.dumps(kpis, indent=2))
